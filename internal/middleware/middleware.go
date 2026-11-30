@@ -4,20 +4,22 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/solveo/tyrelink/backend/internal/cache"
 	"github.com/solveo/tyrelink/backend/internal/config"
+	"github.com/solveo/tyrelink/backend/internal/database"
 )
 
 type contextKey string
@@ -28,11 +30,12 @@ const (
 )
 
 type Middleware struct {
-	cfg            *config.Config
-	cache          cache.Cache
-	trustedNets    []*net.IPNet
-	limiter        *rateLimiter
-	loginLimiter   *rateLimiter
+	cfg          *config.Config
+	db           *database.DB
+	cache        cache.Cache
+	trustedNets  []*net.IPNet
+	limiter      *rateLimiter
+	loginLimiter *rateLimiter
 }
 
 type rateLimiter struct {
@@ -87,11 +90,7 @@ func (rl *rateLimiter) allow(key string) bool {
 	return true
 }
 
-func New(cfg *config.Config, caches ...cache.Cache) *Middleware {
-	var c cache.Cache
-	if len(caches) > 0 {
-		c = caches[0]
-	}
+func New(cfg *config.Config, c cache.Cache, db *database.DB) *Middleware {
 	var nets []*net.IPNet
 	for _, raw := range cfg.TrustedProxies {
 		if !strings.Contains(raw, "/") {
@@ -111,6 +110,7 @@ func New(cfg *config.Config, caches ...cache.Cache) *Middleware {
 	return &Middleware{
 		cfg:          cfg,
 		cache:        c,
+		db:           db,
 		trustedNets:  nets,
 		limiter:      newRateLimiter(time.Minute, 180),
 		loginLimiter: newRateLimiter(5*time.Minute, 12),
@@ -180,27 +180,43 @@ func ActorFromContext(ctx context.Context) string {
 func (m *Middleware) CORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" {
-			allowed := false
-			for _, o := range m.cfg.CorsAllowedOrigins {
-				if o == "*" || strings.EqualFold(o, origin) {
-					allowed = true
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					break
-				}
-			}
-			if !allowed && !strings.EqualFold(m.cfg.Env, "production") {
-				if strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:") {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-				}
+		w.Header().Add("Vary", "Origin")
+		allowed := false
+		for _, configured := range m.cfg.CorsAllowedOrigins {
+			if origin != "" && strings.EqualFold(configured, origin) {
+				allowed = true
+				break
 			}
 		}
-
-		w.Header().Set("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Content-Length, Authorization, X-Requested-With, Origin")
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Access-Control-Max-Age", "86400")
+		if origin != "" && !allowed {
+			JSONError(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+		if allowed {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Requested-With")
+			w.Header().Set("Access-Control-Max-Age", "600")
+		}
+		write := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+		if write && !allowed && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			JSONError(w, http.StatusForbidden, "cross-site write denied")
+			return
+		}
+		if write && (r.Method == http.MethodPost || r.Method == http.MethodPut) && r.URL.Path != "/v1/admin/logout" {
+			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if mediaType != "application/json" {
+				JSONError(w, http.StatusUnsupportedMediaType, "application/json required")
+				return
+			}
+		}
+		if write && origin == "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+			if _, err := r.Cookie(SessionCookie); err == nil && r.Header.Get("Authorization") == "" {
+				JSONError(w, http.StatusForbidden, "origin required for cookie-authenticated writes")
+				return
+			}
+		}
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -277,11 +293,11 @@ func (g *gzipResponseWriter) Write(b []byte) (int, error) {
 // Gzip transparently compresses JSON responses (~75-85% bandwidth reduction for slow links)
 func (m *Middleware) Gzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept-Encoding")
 		if r.Method == http.MethodHead || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Add("Vary", "Accept-Encoding")
 		w.Header().Set("Content-Encoding", "gzip")
 
 		gw := gzipPool.Get().(*gzip.Writer)
@@ -302,6 +318,7 @@ func (m *Middleware) Gzip(next http.Handler) http.Handler {
 func (m *Middleware) RateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !m.allowRequest(r.Context(), "global", m.clientIP(r), m.limiter) {
+			w.Header().Set("Retry-After", "60")
 			JSONError(w, http.StatusTooManyRequests, "rate limit exceeded, please retry in 60s")
 			return
 		}
@@ -313,6 +330,7 @@ func (m *Middleware) RateLimit(next http.Handler) http.Handler {
 func (m *Middleware) LoginRateLimit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !m.allowRequest(r.Context(), "login", m.clientIP(r), m.loginLimiter) {
+			w.Header().Set("Retry-After", "300")
 			JSONError(w, http.StatusTooManyRequests, "too many login attempts; please wait 5 minutes")
 			return
 		}
@@ -329,13 +347,28 @@ func (m *Middleware) Logging(next http.Handler) http.Handler {
 	})
 }
 
-// SignAdminSession generates a secure HMAC SHA256 token valid for 12 hours
-func (m *Middleware) SignAdminSession(role string) string {
-	exp := time.Now().Add(12 * time.Hour).Unix()
-	payload := role + ":" + strconv.FormatInt(exp, 10)
+const SessionLifetime = 12 * time.Hour
+
+func (m *Middleware) sessionDigest(token string) string {
 	mac := hmac.New(sha256.New, []byte(m.cfg.SessionSecret))
-	mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (m *Middleware) CreateAdminSession(ctx context.Context) (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(buf[:])
+	return token, m.db.CreateSession(ctx, m.sessionDigest(token), time.Now().Add(SessionLifetime))
+}
+
+func (m *Middleware) RevokeAdminSession(r *http.Request) error {
+	if token := extractAdminToken(r); token != "" {
+		return m.db.RevokeSession(r.Context(), m.sessionDigest(token))
+	}
+	return nil
 }
 
 func (m *Middleware) SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
@@ -375,49 +408,32 @@ func extractAdminToken(r *http.Request) string {
 	return ""
 }
 
-// RequireAdmin verifies Bearer token or HttpOnly session cookie against HMAC signature
+// RequireAdmin accepts a server-issued session from the browser cookie or an API client.
 func (m *Middleware) RequireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := extractAdminToken(r)
-		parts := strings.Split(token, ".")
-		if len(parts) != 2 || m.cfg.SessionSecret == "" {
+		if len(token) != base64.RawURLEncoding.EncodedLen(32) {
 			JSONError(w, http.StatusUnauthorized, "admin authorization required")
 			return
 		}
-
-		raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+		active, err := m.db.ActiveSession(r.Context(), m.sessionDigest(token))
 		if err != nil {
-			JSONError(w, http.StatusUnauthorized, "malformed auth token")
+			JSONError(w, http.StatusServiceUnavailable, "session verification unavailable")
 			return
 		}
-
-		fields := strings.Split(string(raw), ":")
-		if len(fields) != 2 || fields[0] != "admin" {
-			JSONError(w, http.StatusUnauthorized, "invalid role")
+		if !active {
+			JSONError(w, http.StatusUnauthorized, "admin session expired")
 			return
 		}
-
-		exp, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil || exp < time.Now().Unix() {
-			JSONError(w, http.StatusUnauthorized, "token expired")
-			return
-		}
-
-		mac := hmac.New(sha256.New, []byte(m.cfg.SessionSecret))
-		mac.Write(raw)
-		sig, err := base64.RawURLEncoding.DecodeString(parts[1])
-		if err != nil || !hmac.Equal(sig, mac.Sum(nil)) {
-			JSONError(w, http.StatusUnauthorized, "invalid token signature")
-			return
-		}
-
-		ctx := context.WithValue(r.Context(), actorContextKey, fields[0])
-		next(w, r.WithContext(ctx))
+		next(w, r.WithContext(context.WithValue(r.Context(), actorContextKey, "admin")))
 	}
 }
 
 // JSON helpers
 func JSONWrite(w http.ResponseWriter, status int, v any) {
+	if status >= 400 {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)

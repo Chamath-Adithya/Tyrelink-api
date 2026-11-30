@@ -15,12 +15,14 @@ type DB struct {
 	mu              sync.RWMutex
 	memoryItems     map[string]models.Product
 	memoryLeads     []models.OrderLead
+	sessions        map[string]time.Time
 	memoryCampaigns models.CampaignConfig
 }
 
 func Connect(ctx context.Context, dsn string) *DB {
 	db := &DB{
 		memoryItems: make(map[string]models.Product),
+		sessions:    make(map[string]time.Time),
 		memoryLeads: make([]models.OrderLead, 0),
 	}
 
@@ -33,7 +35,7 @@ func Connect(ctx context.Context, dsn string) *DB {
 
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		log.Printf("Failed to parse DATABASE_URL: %v. Running in memory mode.", err)
+		log.Print("Invalid database connection settings")
 		return db
 	}
 

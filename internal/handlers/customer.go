@@ -73,7 +73,7 @@ func (h *Handlers) GetReviews(w http.ResponseWriter, r *http.Request) {
 		SELECT pr.id, pr.product_id, pr.name, pr.rating, pr.body, pr.status, pr.created_at, pr.photo_data_url
 		FROM product_reviews pr
 		JOIN products p ON p.id = pr.product_id
-		WHERE (p.id=$1 OR p.slug=$1) AND pr.status='approved'
+		WHERE (p.id=$1 OR p.slug=$1) AND p.published AND pr.status='approved'
 		ORDER BY pr.created_at DESC
 		LIMIT 100
 	`

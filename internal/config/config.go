@@ -9,6 +9,7 @@ import (
 type Config struct {
 	Env                 string
 	Port                string
+	ListenHost          string
 	DatabaseURL         string
 	RedisURL            string
 	AdminPassword       string
@@ -25,16 +26,26 @@ func Load() *Config {
 	redisURL := getEnv("REDIS_URL", "redis://localhost:6379/0")
 	adminPass := getEnv("TYRELINK_ADMIN_PASSWORD", "admin")
 	sessionSecret := getEnv("TYRELINK_SESSION_SECRET", "tyrelink-secure-session-key-dev-2026")
-	cors := getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:4321,http://localhost:4322,http://localhost:3000,http://127.0.0.1:4321,http://127.0.0.1:4322,https://tyrelink.lk")
-	trustedProxies := getEnv("TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
-	wa := getEnv("WHATSAPP_PHONE_NUMBER", "94783724920")
+	defaultOrigins := "https://tyrelink.lk,https://www.tyrelink.lk"
+	if strings.EqualFold(env, "development") || strings.EqualFold(env, "test") {
+		defaultOrigins += ",http://localhost:4321,http://localhost:4322,http://localhost:3000,http://127.0.0.1:4321,http://127.0.0.1:4322"
+	}
+	cors := getEnv("CORS_ALLOWED_ORIGINS", defaultOrigins)
+	trustedProxies := getEnv("TRUSTED_PROXIES", "127.0.0.1/32,::1/128")
+	wa := getEnv("WHATSAPP_PHONE_NUMBER", "94712500420")
 
 	if strings.EqualFold(env, "production") {
-		if adminPass == "admin" || len(adminPass) < 8 {
-			log.Fatal("SECURITY ERROR: TYRELINK_ADMIN_PASSWORD must be changed to a strong password (>=8 chars) in production")
+		if dbURL == "" {
+			log.Fatal("DATABASE_URL is required in production")
 		}
-		if sessionSecret == "tyrelink-secure-session-key-dev-2026" || len(sessionSecret) < 24 {
-			log.Fatal("SECURITY ERROR: TYRELINK_SESSION_SECRET must be set to a unique >=24-char secret in production")
+		if strings.Contains(cors, "*") {
+			log.Fatal("CORS_ALLOWED_ORIGINS requires explicit origins")
+		}
+		if adminPass == "admin" || len(adminPass) < 12 {
+			log.Fatal("SECURITY ERROR: TYRELINK_ADMIN_PASSWORD must be changed to a strong password (>=12 chars) in production")
+		}
+		if sessionSecret == "tyrelink-secure-session-key-dev-2026" || len(sessionSecret) < 32 {
+			log.Fatal("SECURITY ERROR: TYRELINK_SESSION_SECRET must be set to a unique >=32-char secret in production")
 		}
 	} else if adminPass == "admin" {
 		log.Println("WARNING: Running with default development admin password; override TYRELINK_ADMIN_PASSWORD before deploying")
@@ -59,6 +70,7 @@ func Load() *Config {
 	return &Config{
 		Env:                 env,
 		Port:                port,
+		ListenHost:          getEnv("LISTEN_HOST", "127.0.0.1"),
 		DatabaseURL:         dbURL,
 		RedisURL:            redisURL,
 		AdminPassword:       adminPass,

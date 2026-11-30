@@ -35,7 +35,7 @@ func main() {
 	defer func() { _ = redisCache.Close() }()
 
 	// 3. Initialize Middleware (with Redis rate limiting when available)
-	mw := middleware.New(cfg, redisCache)
+	mw := middleware.New(cfg, redisCache, db)
 
 	// 4. Initialize Handlers
 	h := handlers.New(cfg, db, redisCache, mw)
@@ -94,14 +94,16 @@ func main() {
 	mux.HandleFunc("PUT /v1/admin/delivery-rates", mw.RequireAdmin(h.SaveDeliveryRate))
 
 	// Chain Middlewares: CORS -> Security Headers -> Cache-Control -> Gzip -> Rate Limiter -> Logging
-	handler := mw.CORS(mw.SecurityHeaders(mw.CacheHeaders(mw.Gzip(mw.RateLimit(mw.Logging(mux))))))
+	handler := mw.SecurityHeaders(mw.CacheHeaders(mw.CORS(mw.Gzip(mw.RateLimit(mw.Logging(mux))))))
 
 	srv := &http.Server{
-		Addr:         ":" + cfg.Port,
-		Handler:      handler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              cfg.ListenHost + ":" + cfg.Port,
+		Handler:           handler,
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	// Graceful shutdown handling

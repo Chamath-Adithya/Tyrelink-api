@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: tyrelink
       POSTGRES_PASSWORD: tyrelink_dev_only
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - tyrelink-postgres-data:/var/lib/postgresql/data
       - ./migrations:/docker-entrypoint-initdb.d:ro
@@ -24,7 +24,7 @@ services:
     restart: always
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - tyrelink-redis-data:/data
     healthcheck:
@@ -40,8 +40,10 @@ services:
     container_name: tyrelink-api
     restart: always
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
+      TYRELINK_ENV: development
+      LISTEN_HOST: "0.0.0.0"
       PORT: "8080"
       DATABASE_URL: "postgres://tyrelink:tyrelink_dev_only@postgres:5432/tyrelink?sslmode=disable"
       REDIS_URL: "redis://redis:6379/0"

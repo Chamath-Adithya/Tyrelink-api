@@ -23,7 +23,7 @@ func newTestHandlers(adminPass string) (*Handlers, *middleware.Middleware) {
 	}
 	db := database.Connect(context.Background(), "")
 	c := cache.New("")
-	mw := middleware.New(cfg)
+	mw := middleware.New(cfg, c, db)
 	return New(cfg, db, c, mw), mw
 }
 
@@ -225,4 +225,3 @@ func TestAdminCreateProductRejectsUnsafeImageScheme(t *testing.T) {
 		}
 	}
 }
-

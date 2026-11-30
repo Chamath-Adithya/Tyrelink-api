@@ -6,7 +6,9 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"log"
 	"net/http"
 	"regexp"
@@ -241,8 +243,7 @@ func (h *Handlers) GetProducts(w http.ResponseWriter, r *http.Request) {
 			ORDER BY created_at DESC
 		`)
 		if err != nil {
-			items = h.db.GetMemoryProducts()
-			middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": items, "total": len(items), "source": "memory_fallback"})
+			middleware.JSONError(w, http.StatusServiceUnavailable, "catalog unavailable")
 			return
 		}
 		defer rows.Close()
@@ -353,8 +354,8 @@ func (h *Handlers) GetProductByID(w http.ResponseWriter, r *http.Request) {
 		&p.Warranty, &p.Rating, &p.ReviewCount, &p.MaxOrderQuantity, &p.Published, &p.CreatedAt, &p.UpdatedAt, &p.YouTubeReviewID,
 	)
 	if err != nil {
-		if mem, ok := h.db.GetMemoryProductByID(id); ok {
-			middleware.JSONWrite(w, http.StatusOK, mem)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			middleware.JSONError(w, http.StatusServiceUnavailable, "catalog unavailable")
 			return
 		}
 		middleware.JSONError(w, http.StatusNotFound, "product not found")
@@ -410,10 +411,10 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 
 	// Authoritative server-side price & flat delivery calculation (never trust client-supplied prices)
 	type authProductInfo struct {
-		Title         string
-		Price         int64
-		MaxOrderQty   int
-		InStock       bool
+		Title       string
+		Price       int64
+		MaxOrderQty int
+		InStock     bool
 	}
 	catalogLookup := make(map[string]authProductInfo, len(payload.Items)*2)
 	idList := make([]string, 0, len(payload.Items))
@@ -519,8 +520,6 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:     now,
 	}
 
-	h.db.AddMemoryLead(lead)
-
 	if h.db.IsPostgres() {
 		itemsJSON, _ := json.Marshal(lead.Items)
 		payloadJSON, _ := json.Marshal(payload)
@@ -533,6 +532,8 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 			middleware.JSONError(w, http.StatusServiceUnavailable, "order lead could not be stored")
 			return
 		}
+	} else {
+		h.db.AddMemoryLead(lead)
 	}
 
 	if h.cache != nil {
@@ -564,23 +565,29 @@ func (h *Handlers) AdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token := h.mw.SignAdminSession("admin")
+	token, err := h.mw.CreateAdminSession(r.Context())
+	if err != nil {
+		middleware.JSONError(w, http.StatusServiceUnavailable, "sign-in unavailable")
+		return
+	}
 	h.mw.SetSessionCookie(w, r, token)
 	h.recordAudit(context.Background(), "admin.login", "session", "admin", map[string]any{"remote": r.RemoteAddr})
 
-	middleware.JSONWrite(w, http.StatusOK, map[string]any{
-		"success": true,
-		"token":   token,
-		"role":    "admin",
-		"expires": time.Now().Add(12 * time.Hour).Unix(),
-	})
+	response := map[string]any{"success": true, "role": "admin", "expires": time.Now().Add(middleware.SessionLifetime).Unix()}
+	// Preserve token-based CLI clients. Browser sessions use only the HttpOnly cookie.
+	if r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Mode") == "" {
+		response["token"] = token
+	}
+	middleware.JSONWrite(w, http.StatusOK, response)
 }
 
 // POST /v1/admin/logout
 func (h *Handlers) AdminLogout(w http.ResponseWriter, r *http.Request) {
-	if h.mw != nil {
-		h.mw.ClearSessionCookie(w, r)
+	if err := h.mw.RevokeAdminSession(r); err != nil {
+		middleware.JSONError(w, http.StatusServiceUnavailable, "sign-out unavailable")
+		return
 	}
+	h.mw.ClearSessionCookie(w, r)
 	middleware.JSONWrite(w, http.StatusOK, map[string]any{"success": true})
 }
 
@@ -620,7 +627,8 @@ func (h *Handlers) GetAdminLeads(w http.ResponseWriter, r *http.Request) {
 			LIMIT 250
 		`)
 		if err != nil {
-			leads = h.db.GetMemoryLeads()
+			middleware.JSONError(w, http.StatusServiceUnavailable, "order leads unavailable")
+			return
 		} else {
 			defer rows.Close()
 			for rows.Next() {
@@ -643,7 +651,11 @@ func (h *Handlers) GetAdminLeads(w http.ResponseWriter, r *http.Request) {
 					leads = append(leads, l)
 				}
 			}
-			if h.cache != nil {
+			if rows.Err() != nil {
+				middleware.JSONError(w, http.StatusServiceUnavailable, "order leads unavailable")
+				return
+			}
+			if statusFilter == "" && searchFilter == "" && h.cache != nil {
 				_ = h.cache.Set(ctx, cacheKey, leads, 30*time.Second)
 			}
 		}
@@ -858,8 +870,6 @@ func (h *Handlers) AdminCreateProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.db.SaveMemoryProduct(p)
-
 	if h.db.IsPostgres() {
 		specsJSON, _ := json.Marshal(storageSpecsWithFAQs(p))
 		imagesJSON, _ := json.Marshal(p.Images)
@@ -897,6 +907,8 @@ func (h *Handlers) AdminCreateProduct(w http.ResponseWriter, r *http.Request) {
 			middleware.JSONError(w, http.StatusServiceUnavailable, "Product could not be saved to the database")
 			return
 		}
+	} else {
+		h.db.SaveMemoryProduct(p)
 	}
 
 	h.flushProductCache(r.Context())
@@ -934,8 +946,6 @@ func (h *Handlers) AdminUpdateProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.db.SaveMemoryProduct(p)
-
 	if h.db.IsPostgres() {
 		specsJSON, _ := json.Marshal(storageSpecsWithFAQs(p))
 		imagesJSON, _ := json.Marshal(p.Images)
@@ -962,6 +972,8 @@ func (h *Handlers) AdminUpdateProduct(w http.ResponseWriter, r *http.Request) {
 			middleware.JSONError(w, http.StatusNotFound, "product not found")
 			return
 		}
+	} else {
+		h.db.SaveMemoryProduct(p)
 	}
 
 	h.flushProductCache(r.Context())
@@ -974,8 +986,6 @@ func (h *Handlers) AdminDeleteProduct(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	permanent := r.URL.Query().Get("permanent") == "true"
 
-	h.db.DeleteMemoryProduct(id, permanent)
-
 	if h.db.IsPostgres() {
 		var err error
 		if permanent {
@@ -987,6 +997,8 @@ func (h *Handlers) AdminDeleteProduct(w http.ResponseWriter, r *http.Request) {
 			middleware.JSONError(w, http.StatusServiceUnavailable, "could not delete product")
 			return
 		}
+	} else {
+		h.db.DeleteMemoryProduct(id, permanent)
 	}
 
 	h.flushProductCache(r.Context())

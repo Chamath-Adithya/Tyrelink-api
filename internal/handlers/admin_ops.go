@@ -343,3 +343,13 @@ func (h *Handlers) GetPricingConfig(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) SavePricingConfig(w http.ResponseWriter, r *http.Request) {
 	h.saveStoreJSONList(w, r, "store-pricing-config", "Store Pricing Config", "tyrelink:store:pricing-config", "pricing_config.update")
 }
+
+// GET /v1/home-sections
+func (h *Handlers) GetHomeSections(w http.ResponseWriter, r *http.Request) {
+	h.getStoreJSONList(w, r, "store-home-sections", "tyrelink:store:home-sections")
+}
+
+// PUT /v1/admin/home-sections
+func (h *Handlers) SaveHomeSections(w http.ResponseWriter, r *http.Request) {
+	h.saveStoreJSONList(w, r, "store-home-sections", "Store Home Sections", "tyrelink:store:home-sections", "home_sections.update")
+}

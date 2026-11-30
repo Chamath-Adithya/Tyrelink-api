@@ -56,6 +56,7 @@ func main() {
 	mux.HandleFunc("GET /v1/categories", h.GetCategories)
 	mux.HandleFunc("GET /v1/payment-methods", h.GetPaymentMethods)
 	mux.HandleFunc("GET /v1/pricing-config", h.GetPricingConfig)
+	mux.HandleFunc("GET /v1/home-sections", h.GetHomeSections)
 
 	// Admin Auth (with strict brute-force rate limit on login)
 	mux.HandleFunc("POST /v1/admin/login", mw.LoginRateLimit(h.AdminLogin))
@@ -84,6 +85,7 @@ func main() {
 	mux.HandleFunc("PUT /v1/admin/categories", mw.RequireAdmin(h.SaveCategories))
 	mux.HandleFunc("PUT /v1/admin/payment-methods", mw.RequireAdmin(h.SavePaymentMethods))
 	mux.HandleFunc("PUT /v1/admin/pricing-config", mw.RequireAdmin(h.SavePricingConfig))
+	mux.HandleFunc("PUT /v1/admin/home-sections", mw.RequireAdmin(h.SaveHomeSections))
 
 	// Protected Admin Reviews & Flat Delivery Rate
 	mux.HandleFunc("GET /v1/admin/reviews", mw.RequireAdmin(h.GetReviews))

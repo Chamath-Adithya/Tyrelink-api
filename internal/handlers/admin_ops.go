@@ -250,3 +250,76 @@ func (h *Handlers) GetAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": logs})
 }
+
+func (h *Handlers) getStoreJSONList(w http.ResponseWriter, r *http.Request, slug, cacheKey string) {
+	ctx := r.Context()
+	var cached []json.RawMessage
+	if h.cache != nil && h.cache.Get(ctx, cacheKey, &cached) {
+		middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": cached})
+		return
+	}
+	if !h.db.IsPostgres() {
+		middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": []any{}})
+		return
+	}
+	var raw []byte
+	if err := h.db.Pool.QueryRow(ctx, `SELECT content FROM campaigns WHERE slug=$1 LIMIT 1`, slug).Scan(&raw); err != nil {
+		middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": []any{}})
+		return
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		items = []json.RawMessage{}
+	}
+	if h.cache != nil {
+		_ = h.cache.Set(ctx, cacheKey, items, 5*time.Minute)
+	}
+	middleware.JSONWrite(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (h *Handlers) saveStoreJSONList(w http.ResponseWriter, r *http.Request, slug, title, cacheKey, auditAction string) {
+	defer r.Body.Close()
+	var payload struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&payload); err != nil || payload.Data == nil {
+		middleware.JSONError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if h.db.IsPostgres() {
+		raw, _ := json.Marshal(payload.Data)
+		if _, err := h.db.Pool.Exec(r.Context(), `
+			INSERT INTO campaigns (title, slug, content, active)
+			VALUES ($1, $2, $3, true)
+			ON CONFLICT (slug) DO UPDATE SET content = EXCLUDED.content
+		`, title, slug, raw); err != nil {
+			middleware.JSONError(w, http.StatusServiceUnavailable, "failed saving data")
+			return
+		}
+	}
+	if h.cache != nil {
+		_ = h.cache.Delete(r.Context(), cacheKey)
+	}
+	h.recordAudit(r.Context(), auditAction, slug, slug, map[string]any{"count": len(payload.Data)})
+	middleware.JSONWrite(w, http.StatusOK, map[string]any{"success": true, "data": payload.Data})
+}
+
+// GET /v1/brands
+func (h *Handlers) GetBrands(w http.ResponseWriter, r *http.Request) {
+	h.getStoreJSONList(w, r, "store-brands", "tyrelink:store:brands")
+}
+
+// PUT /v1/admin/brands
+func (h *Handlers) SaveBrands(w http.ResponseWriter, r *http.Request) {
+	h.saveStoreJSONList(w, r, "store-brands", "Store Brands", "tyrelink:store:brands", "brands.update")
+}
+
+// GET /v1/categories
+func (h *Handlers) GetCategories(w http.ResponseWriter, r *http.Request) {
+	h.getStoreJSONList(w, r, "store-categories", "tyrelink:store:categories")
+}
+
+// PUT /v1/admin/categories
+func (h *Handlers) SaveCategories(w http.ResponseWriter, r *http.Request) {
+	h.saveStoreJSONList(w, r, "store-categories", "Store Categories", "tyrelink:store:categories", "categories.update")
+}

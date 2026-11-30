@@ -52,6 +52,8 @@ func main() {
 	mux.HandleFunc("POST /v1/order-leads", h.CreateOrderLead)
 	mux.HandleFunc("GET /v1/delivery-rates", h.GetDeliveryRates)
 	mux.HandleFunc("GET /v1/campaigns", h.GetCampaigns)
+	mux.HandleFunc("GET /v1/brands", h.GetBrands)
+	mux.HandleFunc("GET /v1/categories", h.GetCategories)
 
 	// Admin Auth (with strict brute-force rate limit on login)
 	mux.HandleFunc("POST /v1/admin/login", mw.LoginRateLimit(h.AdminLogin))
@@ -74,8 +76,10 @@ func main() {
 	mux.HandleFunc("PUT /v1/admin/leads/{id}", mw.RequireAdmin(h.UpdateAdminLead))
 	mux.HandleFunc("DELETE /v1/admin/leads/{id}", mw.RequireAdmin(h.DeleteAdminLead))
 
-	// Protected Admin Campaigns (Flash Deals & Trending)
+	// Protected Admin Campaigns (Flash Deals & Trending), Brands & Categories
 	mux.HandleFunc("PUT /v1/admin/campaigns", mw.RequireAdmin(h.SaveCampaigns))
+	mux.HandleFunc("PUT /v1/admin/brands", mw.RequireAdmin(h.SaveBrands))
+	mux.HandleFunc("PUT /v1/admin/categories", mw.RequireAdmin(h.SaveCategories))
 
 	// Protected Admin Reviews & Flat Delivery Rate
 	mux.HandleFunc("GET /v1/admin/reviews", mw.RequireAdmin(h.GetReviews))

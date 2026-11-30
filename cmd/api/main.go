@@ -54,6 +54,7 @@ func main() {
 	mux.HandleFunc("GET /v1/campaigns", h.GetCampaigns)
 	mux.HandleFunc("GET /v1/brands", h.GetBrands)
 	mux.HandleFunc("GET /v1/categories", h.GetCategories)
+	mux.HandleFunc("GET /v1/payment-methods", h.GetPaymentMethods)
 
 	// Admin Auth (with strict brute-force rate limit on login)
 	mux.HandleFunc("POST /v1/admin/login", mw.LoginRateLimit(h.AdminLogin))
@@ -80,6 +81,7 @@ func main() {
 	mux.HandleFunc("PUT /v1/admin/campaigns", mw.RequireAdmin(h.SaveCampaigns))
 	mux.HandleFunc("PUT /v1/admin/brands", mw.RequireAdmin(h.SaveBrands))
 	mux.HandleFunc("PUT /v1/admin/categories", mw.RequireAdmin(h.SaveCategories))
+	mux.HandleFunc("PUT /v1/admin/payment-methods", mw.RequireAdmin(h.SavePaymentMethods))
 
 	// Protected Admin Reviews & Flat Delivery Rate
 	mux.HandleFunc("GET /v1/admin/reviews", mw.RequireAdmin(h.GetReviews))

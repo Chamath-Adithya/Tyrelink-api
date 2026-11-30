@@ -323,3 +323,13 @@ func (h *Handlers) GetCategories(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) SaveCategories(w http.ResponseWriter, r *http.Request) {
 	h.saveStoreJSONList(w, r, "store-categories", "Store Categories", "tyrelink:store:categories", "categories.update")
 }
+
+// GET /v1/payment-methods
+func (h *Handlers) GetPaymentMethods(w http.ResponseWriter, r *http.Request) {
+	h.getStoreJSONList(w, r, "store-payment-methods", "tyrelink:store:payment-methods")
+}
+
+// PUT /v1/admin/payment-methods
+func (h *Handlers) SavePaymentMethods(w http.ResponseWriter, r *http.Request) {
+	h.saveStoreJSONList(w, r, "store-payment-methods", "Store Payment Methods", "tyrelink:store:payment-methods", "payment_methods.update")
+}

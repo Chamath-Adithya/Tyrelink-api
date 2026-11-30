@@ -333,3 +333,13 @@ func (h *Handlers) GetPaymentMethods(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) SavePaymentMethods(w http.ResponseWriter, r *http.Request) {
 	h.saveStoreJSONList(w, r, "store-payment-methods", "Store Payment Methods", "tyrelink:store:payment-methods", "payment_methods.update")
 }
+
+// GET /v1/pricing-config
+func (h *Handlers) GetPricingConfig(w http.ResponseWriter, r *http.Request) {
+	h.getStoreJSONList(w, r, "store-pricing-config", "tyrelink:store:pricing-config")
+}
+
+// PUT /v1/admin/pricing-config
+func (h *Handlers) SavePricingConfig(w http.ResponseWriter, r *http.Request) {
+	h.saveStoreJSONList(w, r, "store-pricing-config", "Store Pricing Config", "tyrelink:store:pricing-config", "pricing_config.update")
+}

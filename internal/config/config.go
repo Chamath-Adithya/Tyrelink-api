@@ -26,7 +26,7 @@ func Load() *Config {
 	redisURL := getEnv("REDIS_URL", "redis://localhost:6379/0")
 	adminPass := getEnv("TYRELINK_ADMIN_PASSWORD", "admin")
 	sessionSecret := getEnv("TYRELINK_SESSION_SECRET", "tyrelink-secure-session-key-dev-2026")
-	defaultOrigins := "https://tyrelink.lk,https://www.tyrelink.lk"
+	defaultOrigins := "https://tyrelink.lk,https://www.tyrelink.lk,https://tyrelink.solveo.lk"
 	if strings.EqualFold(env, "development") || strings.EqualFold(env, "test") {
 		defaultOrigins += ",http://localhost:4321,http://localhost:4322,http://localhost:3000,http://127.0.0.1:4321,http://127.0.0.1:4322"
 	}

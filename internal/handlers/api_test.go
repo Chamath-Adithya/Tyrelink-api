@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/solveo/tyrelink/backend/internal/models"
 
 	"github.com/solveo/tyrelink/backend/internal/cache"
 	"github.com/solveo/tyrelink/backend/internal/config"
@@ -223,5 +226,80 @@ func TestAdminCreateProductRejectsUnsafeImageScheme(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for unsafe image %q, got %d", badImg, w.Code)
 		}
+	}
+}
+
+func TestBrowserSessionLifecycle(t *testing.T) {
+	h, mw := newTestHandlers("store-session-test")
+	h.cfg.CorsAllowedOrigins = []string{"https://shop.example"}
+	login := httptest.NewRequest("POST", "https://shop.example/v1/admin/login", bytes.NewBufferString(`{"password":"store-session-test"}`))
+	login.Header.Set("Origin", "https://shop.example")
+	login.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	mw.CORS(http.HandlerFunc(h.AdminLogin)).ServeHTTP(w, login)
+	cookies := w.Result().Cookies()
+	if w.Code != 200 || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || bytes.Contains(w.Body.Bytes(), []byte(`"token"`)) {
+		t.Fatal("browser sign-in must set a secure session cookie")
+	}
+	verify := func(want int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/v1/admin/verify", nil)
+		req.AddCookie(cookies[0])
+		w := httptest.NewRecorder()
+		mw.CacheHeaders(mw.RequireAdmin(h.AdminVerify)).ServeHTTP(w, req)
+		if w.Code != want || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			t.Fatalf("unexpected verification result: %d, %q", w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
+	verify(200)
+	logout := httptest.NewRequest("POST", "/v1/admin/logout", nil)
+	logout.AddCookie(cookies[0])
+	logout.Header.Set("Origin", "https://shop.example")
+	w = httptest.NewRecorder()
+	mw.CORS(mw.RequireAdmin(h.AdminLogout)).ServeHTTP(w, logout)
+	if w.Code != http.StatusOK {
+		t.Fatalf("sign-out status %d", w.Code)
+	}
+	verify(401)
+}
+
+func TestWriteOriginAndMediaType(t *testing.T) {
+	h, mw := newTestHandlers("test")
+	h.cfg.CorsAllowedOrigins = []string{"https://shop.example"}
+	for _, tc := range []struct {
+		origin, mediaType string
+		want              int
+	}{
+		{"https://shop.example", "application/json", 204},
+		{"https://other.example", "application/json", 403},
+		{"https://shop.example", "text/plain", 415},
+	} {
+		req := httptest.NewRequest("POST", "/v1/order-leads", nil)
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Content-Type", tc.mediaType)
+		w := httptest.NewRecorder()
+		mw.CORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })).ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("%s %s: got %d, want %d", tc.origin, tc.mediaType, w.Code, tc.want)
+		}
+	}
+}
+
+func TestOrderUsesCatalogQuoteAndQuantityLimit(t *testing.T) {
+	h, _ := newTestHandlers("test")
+	post := func(items string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		body := `{"customerName":"Example Customer","phone1":"0771234567","items":` + items + `}`
+		h.CreateOrderLead(w, httptest.NewRequest("POST", "/v1/order-leads", bytes.NewBufferString(body)))
+		return w
+	}
+	w := post(`[{"id":"ceat-milaze-155-70-r13","price":1,"title":"Old title","quantity":2}]`)
+	var quote models.OrderLead
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &quote) != nil || quote.GrandTotal != 37450 || len(quote.Items) != 1 || quote.Items[0].ID != "tl-ceat-milaze-155" || quote.Items[0].Title == "Old title" {
+		t.Fatalf("unexpected catalog quote: %s", w.Body.String())
+	}
+	w = post(`[{"id":"tl-ceat-milaze-155","quantity":3},{"id":"ceat-milaze-155-70-r13","quantity":2}]`)
+	if w.Code != 400 {
+		t.Fatalf("combined quantity over order limit: got %d", w.Code)
 	}
 }

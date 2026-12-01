@@ -411,9 +411,11 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 
 	// Authoritative server-side price & flat delivery calculation (never trust client-supplied prices)
 	type authProductInfo struct {
+		ID          string
 		Title       string
 		Price       int64
 		MaxOrderQty int
+		StockCount  int
 		InStock     bool
 	}
 	catalogLookup := make(map[string]authProductInfo, len(payload.Items)*2)
@@ -430,7 +432,7 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 	var authoritativeCourier int64 = 450
 	if h.db.IsPostgres() {
 		pRows, err := h.db.Pool.Query(r.Context(), `
-			SELECT id, coalesce(slug, id), name, price_minor, max_order_quantity, in_stock
+			SELECT id, coalesce(slug, id), name, price_minor, max_order_quantity, stock_count, in_stock
 			FROM products
 			WHERE published = true AND (id = ANY($1::text[]) OR slug = ANY($1::text[]))
 		`, idList)
@@ -439,26 +441,35 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for pRows.Next() {
-			var pid, pslug, pname string
+			var info authProductInfo
+			var slug string
 			var priceMinor int64
-			var maxQty int
-			var inStock bool
-			if pRows.Scan(&pid, &pslug, &pname, &priceMinor, &maxQty, &inStock) == nil {
-				info := authProductInfo{Title: pname, Price: priceMinor / 100, MaxOrderQty: maxQty, InStock: inStock}
-				catalogLookup[pid] = info
-				catalogLookup[pslug] = info
+			if err := pRows.Scan(&info.ID, &slug, &info.Title, &priceMinor, &info.MaxOrderQty, &info.StockCount, &info.InStock); err != nil {
+				pRows.Close()
+				middleware.JSONError(w, http.StatusServiceUnavailable, "could not verify product pricing")
+				return
 			}
+			info.Price = priceMinor / 100
+			catalogLookup[info.ID] = info
+			catalogLookup[slug] = info
 		}
 		pRows.Close()
-
+		if pRows.Err() != nil {
+			middleware.JSONError(w, http.StatusServiceUnavailable, "could not verify product availability")
+			return
+		}
 		var fee int64
-		if h.db.Pool.QueryRow(r.Context(), `SELECT fee FROM delivery_rates ORDER BY (town='Islandwide') DESC, town LIMIT 1`).Scan(&fee) == nil && fee >= 0 {
+		err = h.db.Pool.QueryRow(r.Context(), `SELECT fee FROM delivery_rates ORDER BY (town='Islandwide') DESC, town LIMIT 1`).Scan(&fee)
+		if err == nil && fee >= 0 {
 			authoritativeCourier = fee
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			middleware.JSONError(w, http.StatusServiceUnavailable, "could not verify delivery charge")
+			return
 		}
 	} else {
 		for _, id := range idList {
 			if p, ok := h.db.GetMemoryProductByID(id); ok {
-				info := authProductInfo{Title: p.Name, Price: p.Price, MaxOrderQty: p.MaxOrderQuantity, InStock: p.InStock}
+				info := authProductInfo{ID: p.ID, Title: p.Name, Price: p.Price, MaxOrderQty: p.MaxOrderQuantity, StockCount: p.StockCount, InStock: p.InStock}
 				catalogLookup[p.ID] = info
 				catalogLookup[p.Slug] = info
 			}
@@ -466,6 +477,7 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var calcSubtotal int64
+	quantities := make(map[string]int)
 	for i := range payload.Items {
 		info, exists := catalogLookup[strings.TrimSpace(payload.Items[i].ID)]
 		if !exists {
@@ -473,21 +485,21 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		qty := payload.Items[i].Quantity
-		if qty <= 0 {
-			qty = 1
+		limit := info.MaxOrderQty
+		if limit <= 0 {
+			limit = 20
 		}
-		maxAllowed := info.MaxOrderQty
-		if maxAllowed <= 0 {
-			maxAllowed = 20
+		if info.StockCount < limit {
+			limit = info.StockCount
 		}
-		if qty > maxAllowed {
-			qty = maxAllowed
+		if !info.InStock || qty < 1 || qty > limit-quantities[info.ID] {
+			middleware.JSONError(w, http.StatusBadRequest, fmt.Sprintf("Check the available quantity for %s and update your enquiry.", info.Title))
+			return
 		}
-		payload.Items[i].Quantity = qty
+		quantities[info.ID] += qty
+		payload.Items[i].ID = info.ID
 		payload.Items[i].Price = info.Price
-		if strings.TrimSpace(payload.Items[i].Title) == "" {
-			payload.Items[i].Title = info.Title
-		}
+		payload.Items[i].Title = info.Title
 		calcSubtotal += info.Price * int64(qty)
 	}
 	payload.Subtotal = calcSubtotal
@@ -545,6 +557,7 @@ func (h *Handlers) CreateOrderLead(w http.ResponseWriter, r *http.Request) {
 		"orderRef":  lead.OrderRef,
 		"status":    "new",
 		"createdAt": lead.CreatedAt,
+		"items":     lead.Items, "subtotal": lead.Subtotal, "courierCharge": lead.CourierCharge, "grandTotal": lead.GrandTotal,
 	})
 }
 

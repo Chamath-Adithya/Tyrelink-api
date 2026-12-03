@@ -245,6 +245,8 @@ func (m *Middleware) CacheHeaders(next http.Handler) http.Handler {
 		p := r.URL.Path
 		if r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasPrefix(p, "/v1/admin") {
 			w.Header().Set("Cache-Control", "no-store")
+		} else if strings.HasPrefix(p, "/v1/uploads/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else if strings.HasPrefix(p, "/v1/products") || p == "/v1/campaigns" || p == "/v1/delivery-rates" {
 			w.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=120")
 		}

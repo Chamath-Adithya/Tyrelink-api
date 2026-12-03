@@ -247,7 +247,7 @@ func (m *Middleware) CacheHeaders(next http.Handler) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		} else if strings.HasPrefix(p, "/v1/uploads/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else if strings.HasPrefix(p, "/v1/products") || p == "/v1/campaigns" || p == "/v1/delivery-rates" {
+		} else if strings.HasPrefix(p, "/v1/products") || p == "/v1/campaigns" || p == "/v1/delivery-rates" || p == "/v1/home-sections" || p == "/v1/brands" || p == "/v1/categories" || p == "/v1/payment-methods" {
 			w.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=120")
 		}
 		next.ServeHTTP(w, r)

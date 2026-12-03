@@ -34,6 +34,9 @@ func (db *DB) EnsureMediaTable(ctx context.Context) error {
 
 func (db *DB) SaveMediaAsset(ctx context.Context, asset MediaAsset) error {
 	mediaMemMu.Lock()
+	if len(mediaMem) >= 128 {
+		clear(mediaMem)
+	}
 	mediaMem[asset.ID] = asset
 	mediaMemMu.Unlock()
 
@@ -73,6 +76,9 @@ func (db *DB) GetMediaAsset(ctx context.Context, id string) (MediaAsset, bool, e
 		return MediaAsset{}, false, err
 	}
 	mediaMemMu.Lock()
+	if len(mediaMem) >= 128 {
+		clear(mediaMem)
+	}
 	mediaMem[id] = asset
 	mediaMemMu.Unlock()
 	return asset, true, nil
